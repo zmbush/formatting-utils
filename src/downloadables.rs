@@ -1,5 +1,8 @@
 use super::Downloader;
-use crate::{gdrive, DownloadImages, DownloaderContext};
+use crate::{
+    cli::{DownloadImages, SharedArgs},
+    gdrive, DownloaderContext,
+};
 use anyhow::Context as _;
 use google_drive3::{
     common::Connector, hyper_rustls::HttpsConnector,
@@ -25,17 +28,20 @@ pub(crate) struct FetchFailure {
 }
 
 pub(crate) async fn download(
-    download_images: DownloadImages,
+    shared_args: &SharedArgs,
+    download_images: &DownloadImages,
     drive_hub: &gdrive::Hub,
     mut status: impl FnMut(&DownloadStatus),
 ) -> Result<Vec<FetchFailure>, anyhow::Error> {
-    let DownloadImages {
+    let SharedArgs {
         creator_column,
+        file,
+    } = shared_args;
+    let DownloadImages {
         extra_info_column,
         image_column,
         prefix,
         suffix,
-        file,
     } = download_images;
     let global_prefix = prefix
         .as_deref()
@@ -60,9 +66,7 @@ pub(crate) async fn download(
     downloadables.register(ellipsus::Ellipsus);
     downloadables.register(GenericFile);
 
-    let mut output_dir = PathBuf::new();
-    output_dir.push("outputs");
-    output_dir.push(file.name());
+    let output_dir = file.output_dir(drive_hub).await?;
 
     let file = file
         .csv_reader()
@@ -78,11 +82,11 @@ pub(crate) async fn download(
     };
     for (i, row) in file.into_iter().enumerate() {
         let row = row?;
-        let contrib = &row[&creator_column];
+        let contrib = &row[creator_column];
         st.creator = Some(contrib.clone());
         status(&st);
 
-        for image_column in &image_column {
+        for image_column in image_column {
             st.column = Some(image_column.suffix.clone());
             status(&st);
 

@@ -1,168 +1,28 @@
 #![deny(unused)]
 
+mod cli;
 mod downloadables;
 mod gdrive;
 mod gui;
+mod rtf;
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs::File,
-    io::{Cursor, Write as _},
+    io::Write as _,
     path::PathBuf,
     process::{Command, Stdio},
+    sync::Arc,
 };
 
-use anyhow::{anyhow, Context as _};
-use bytes::Bytes;
-use clap::{Args, Parser, Subcommand};
+use anyhow::Context as _;
+use clap::Parser;
 use eframe::egui;
 use indicatif::{ProgressBar, ProgressStyle};
 use lazy_regex::lazy_regex;
-use reqwest::Url;
 
-#[derive(Parser, Debug)]
-#[command(version, about, long_about = None)]
-struct Cli {
-    #[command(subcommand)]
-    cmd: Option<Commands>,
-
-    #[arg(long)]
-    token_cache: Option<PathBuf>,
-}
-
-#[derive(Clone, Debug)]
-struct ImageColumn {
-    column: String,
-    suffix: String,
-}
-
-fn parse_image_column(c: &str) -> Result<ImageColumn, anyhow::Error> {
-    if let Some((column, suffix)) = c.rsplit_once(":") {
-        Ok(ImageColumn {
-            column: column.to_string(),
-            suffix: suffix.to_string(),
-        })
-    } else {
-        Err(anyhow!("Invalid format for image column: {c}"))
-    }
-}
-
-#[derive(Debug, Clone)]
-enum FileInput {
-    Local(PathBuf),
-    Remote(Url),
-}
-
-impl std::str::FromStr for FileInput {
-    type Err = !;
-
-    fn from_str(s: &str) -> Result<Self, !> {
-        if let Ok(url) = Url::parse(s) {
-            if url.scheme().len() > 1 {
-                return Ok(FileInput::Remote(url));
-            }
-        }
-        Ok(FileInput::Local(PathBuf::from(s)))
-    }
-}
-
-enum InputReader {
-    Local(File),
-    Remote(Cursor<Bytes>),
-}
-
-impl std::io::Read for InputReader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            InputReader::Local(file) => file.read(buf),
-            InputReader::Remote(bytes) => bytes.read(buf),
-        }
-    }
-}
-
-impl FileInput {
-    pub fn name(&self) -> String {
-        match self {
-            FileInput::Local(path_buf) => path_buf
-                .file_stem()
-                .expect("no file stem")
-                .to_string_lossy()
-                .to_string(),
-            FileInput::Remote(url) => {
-                let id = url
-                    .path()
-                    .strip_prefix("/spreadsheets/d/")
-                    .expect("not a spreadsheet url")
-                    .split('/')
-                    .next()
-                    .expect("there should always be one");
-                id.to_string()
-            }
-        }
-    }
-
-    async fn csv_reader(&self) -> Result<csv::Reader<InputReader>, anyhow::Error> {
-        Ok(match self {
-            FileInput::Local(path_buf) => {
-                csv::ReaderBuilder::default().from_reader(InputReader::Local(File::open(path_buf)?))
-            }
-            FileInput::Remote(url) => {
-                let id = url
-                    .path()
-                    .strip_prefix("/spreadsheets/d/")
-                    .ok_or_else(|| anyhow!("Not a spreadsheets url"))?
-                    .split('/')
-                    .next()
-                    .expect("there should always be one");
-                let url =
-                    format!("https://docs.google.com/spreadsheets/d/{id}/gviz/tq?tqx=out:csv");
-                let response = reqwest::get(url).await?;
-                csv::ReaderBuilder::default()
-                    .from_reader(InputReader::Remote(Cursor::new(response.bytes().await?)))
-            }
-        })
-    }
-}
-
-#[derive(Args, Debug)]
-struct DownloadImages {
-    #[arg(short, long)]
-    creator_column: String,
-
-    #[arg(short, long)]
-    extra_info_column: Option<String>,
-
-    #[arg(short, long, value_parser = parse_image_column)]
-    image_column: Vec<ImageColumn>,
-
-    #[arg(short, long)]
-    prefix: Option<String>,
-
-    #[arg(short, long)]
-    suffix: Option<String>,
-
-    file: FileInput,
-}
-
-#[derive(Args, Debug)]
-struct ListSocials {
-    #[arg(short, long)]
-    creator_column: String,
-
-    #[arg(short, long)]
-    position_column: String,
-
-    #[arg(short, long)]
-    social_column: Vec<String>,
-
-    file: FileInput,
-}
-
-#[derive(Subcommand, Debug)]
-enum Commands {
-    DownloadImages(DownloadImages),
-    ListSocials(ListSocials),
-}
+use crate::cli::{Commands, GrabSocials, SharedArgs};
 
 #[derive(Copy, Clone)]
 struct DownloaderContext<'a> {
@@ -259,9 +119,121 @@ impl Downloader<'_> {
     }
 }
 
+async fn do_download(
+    token_cache: Arc<Option<PathBuf>>,
+    shared_args: Arc<SharedArgs>,
+    download_images: cli::DownloadImages,
+) -> Result<(), anyhow::Error> {
+    let bar = ProgressBar::new(10_000).with_style(
+        ProgressStyle::with_template("[{elapsed_precise}]{msg} {wide_bar:.cyan/blue} {percent}%")
+            .expect("bad ProgressStyle"),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+
+    let dl = tokio::spawn(async move {
+        let hub = gdrive::drive_hub(None, &token_cache).await;
+        let tx2 = tx.clone();
+        let fetch_failures =
+            downloadables::download(&shared_args, &download_images, &hub, |status| {
+                let _ = tx.send(Some(status.clone()));
+            })
+            .await
+            .expect("failed to download images");
+        let _ = tx2.send(None);
+
+        fetch_failures
+    });
+
+    while let Ok(status) = rx.recv() {
+        if let Some(status) = status {
+            bar.set_position(((status.done as f32 / status.total as f32) * 10_000.0) as u64);
+            let mut msg = String::new();
+            if let Some(creator) = status.creator {
+                msg += &creator;
+            }
+            if let Some(column) = status.column {
+                msg += &format!("({column})");
+            }
+            if !msg.is_empty() {
+                msg = format!(" {msg}");
+            }
+            bar.set_message(msg);
+        } else {
+            bar.finish_with_message(" Download Complete");
+            break;
+        }
+    }
+    let fetch_failures = dl.await?;
+    if !fetch_failures.is_empty() {
+        println!("\n\nFetch Failures:")
+    }
+    for downloadables::FetchFailure { filename, url } in fetch_failures {
+        println!("{filename}: {url}",);
+    }
+    Ok(())
+}
+
+async fn do_socials(
+    token_cache: Arc<Option<PathBuf>>,
+    shared_args: Arc<SharedArgs>,
+    grab_socials: GrabSocials,
+) -> Result<(), anyhow::Error> {
+    let SharedArgs {
+        creator_column,
+        file,
+    } = shared_args.as_ref();
+    let GrabSocials {
+        position_column,
+        social_column,
+        logo_font,
+    } = grab_socials;
+    let hub = gdrive::drive_hub(None, &token_cache).await;
+    let rows = file
+        .csv_reader()
+        .await?
+        .deserialize::<HashMap<String, String>>()
+        .collect::<Vec<_>>();
+    let mut output = file.output_dir(&hub).await?;
+    output.push("Credits.rtf");
+    let mut file = File::create(output)?;
+
+    let mut rtf = rtf::File::default();
+    let base_font = rtf.font(rtf::FontSpec::with_family("swiss", "Arial"));
+    let logo_font = rtf.font(rtf::FontSpec::new(
+        logo_font
+            .clone()
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed("socialslogos15")),
+    ));
+
+    for row in rows {
+        let row = row?;
+        let contrib = &row[creator_column];
+        let position = &row[&position_column];
+
+        rtf.part(base_font, format!("{contrib} ({position})"));
+        rtf.br();
+
+        for col in &social_column {
+            let link = &row[col];
+            if link.trim().is_empty() {
+                continue;
+            }
+            let (icon, name) = social_link(link);
+            rtf.plain_part("  ");
+            rtf.part(logo_font, icon);
+            rtf.part(base_font, format!(" {name}"));
+            rtf.br();
+        }
+        rtf.br();
+    }
+    writeln!(file, "{rtf}")?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
-    let cli = Cli::parse();
+    let cli = cli::Cli::parse();
     match cli.cmd {
         None => {
             // GUI!
@@ -276,118 +248,72 @@ async fn main() -> Result<(), anyhow::Error> {
             )
             .map_err(|e| anyhow::anyhow!("E: {e:?}"))?)
         }
-        Some(Commands::DownloadImages(download_images)) => {
-            let bar = ProgressBar::new(10_000).with_style(
-                ProgressStyle::with_template(
-                    "[{elapsed_precise}]{msg} {wide_bar:.cyan/blue} {percent}%",
-                )
-                .expect("bad ProgressStyle"),
-            );
-            let (tx, rx) = std::sync::mpsc::channel();
-
-            let dl = tokio::spawn(async move {
-                let hub = gdrive::drive_hub(None, cli.token_cache).await;
-                let tx2 = tx.clone();
-                let fetch_failures = downloadables::download(download_images, &hub, |status| {
-                    let _ = tx.send(Some(status.clone()));
-                })
-                .await
-                .expect("failed to download images");
-                let _ = tx2.send(None);
-
-                fetch_failures
-            });
-
-            while let Ok(status) = rx.recv() {
-                if let Some(status) = status {
-                    bar.set_position(
-                        ((status.done as f32 / status.total as f32) * 10_000.0) as u64,
-                    );
-                    let mut msg = String::new();
-                    if let Some(creator) = status.creator {
-                        msg += &creator;
-                    }
-                    if let Some(column) = status.column {
-                        msg += &format!("({column})");
-                    }
-                    if !msg.is_empty() {
-                        msg = format!(" {msg}");
-                    }
-                    bar.set_message(msg);
-                } else {
-                    bar.finish_with_message(" Download Complete");
-                    break;
-                }
-            }
-            let fetch_failures = dl.await?;
-            if !fetch_failures.is_empty() {
-                println!("\n\nFetch Failures:")
-            }
-            for downloadables::FetchFailure { filename, url } in fetch_failures {
-                println!("{filename}: {url}",);
-            }
-            Ok(())
+        Some(Commands::DownloadImages {
+            shared: shared_args,
+            inner: download_images,
+        }) => {
+            do_download(
+                Arc::new(cli.token_cache),
+                Arc::new(shared_args),
+                download_images,
+            )
+            .await
         }
-        #[allow(unused)]
-        Some(Commands::ListSocials(ListSocials {
-            creator_column,
-            position_column,
-            social_column,
-            file,
-        })) => {
-            let file = file
-                .csv_reader()
-                .await?
-                .deserialize::<HashMap<String, String>>()
-                .collect::<Vec<_>>();
-            for row in file {
-                let row = row?;
-                let contrib = &row[&creator_column];
-                let position = &row[&position_column];
+        Some(Commands::GrabSocials {
+            shared: shared_args,
+            inner: grab_socials,
+        }) => {
+            do_socials(
+                Arc::new(cli.token_cache),
+                Arc::new(shared_args),
+                grab_socials,
+            )
+            .await
+        }
+        Some(Commands::Batch { shared, dl, grab }) => {
+            let token_cache = Arc::new(cli.token_cache);
+            let shared = Arc::new(shared);
+            do_socials(token_cache.clone(), shared.clone(), grab).await?;
+            do_download(token_cache, shared, dl).await?;
 
-                println!("{contrib} ({position})");
-                for col in &social_column {
-                    let link = &row[col];
-                    if link.trim().is_empty() {
-                        continue;
-                    }
-                    println!("  {}", social_link(link));
-                }
-                println!();
-            }
             Ok(())
         }
     }
 }
 
-static MAPPINGS: [(lazy_regex::Lazy<regex::Regex>, usize, &str); 8] = [
+static MAPPINGS: [(lazy_regex::Lazy<regex::Regex>, usize, &str); 9] = [
     (
         lazy_regex!("(https?://)?www.instagram.com/([^/?&]*)"),
         2,
         "i",
     ),
-    (lazy_regex!("https://(x|twitter).com/([^/?&]*)"), 2, "t"),
-    (lazy_regex!("(https://)?www.tumblr.com/([^/?&]*)"), 2, "T"),
-    (lazy_regex!("(https://)?([^.]*).tumblr.com"), 2, "T"),
+    (lazy_regex!("(https?://)(x|twitter).com/([^/?&]*)"), 3, "t"),
+    (lazy_regex!("(https?://)?www.tumblr.com/([^/?&]*)"), 2, "T"),
+    (lazy_regex!("(https?://)?([^.]*).tumblr.com"), 2, "T"),
     (
-        lazy_regex!("https://archiveofourown.org/users/([^/?&]*)"),
-        1,
+        lazy_regex!("(https?://)?(archiveofourown|ao3).org/users/([^/?&]*)"),
+        3,
         "a",
     ),
     (
-        lazy_regex!("https://bsky.app/profile/([^/?&]*).bsky.social"),
-        1,
+        lazy_regex!("(https?://)?bsky.app/profile/([^/?&]*).bsky.social"),
+        2,
         "b",
     ),
-    (lazy_regex!("https://bsky.app/profile/([^/?&]*)"), 1, "b"),
-    (lazy_regex!("https://(.*).carrd.co"), 1, "c"),
+    (
+        lazy_regex!("(https?://)?bsky.app/profile/([^/?&]*)"),
+        2,
+        "b",
+    ),
+    (lazy_regex!("(https?://)?(.*).carrd.co"), 2, "C"),
+    (lazy_regex!("(https?://)?(.*pixiv.net.*)"), 2, "p"),
 ];
-fn social_link(s: &str) -> String {
+fn social_link(s: &str) -> (&'static str, String) {
     for (re, index, prefix) in &MAPPINGS {
         if let Some(caps) = re.captures(s) {
-            return format!("{prefix} {}", &caps[*index]);
+            return (prefix, caps[*index].to_string());
         }
     }
 
-    s.into()
+    ("I", s.to_string())
 }

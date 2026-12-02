@@ -8,7 +8,7 @@ use google_drive3::{
 pub(crate) type Hub = DriveHub<HttpsConnector<HttpConnector>>;
 pub(crate) async fn drive_hub(
     flow_delegate: Option<Box<dyn yup_oauth2::authenticator_delegate::InstalledFlowDelegate>>,
-    token_cache: Option<std::path::PathBuf>,
+    token_cache: &Option<std::path::PathBuf>,
 ) -> Hub {
     let secret = yup_oauth2::read_application_secret("clientsecret.json")
         .await
@@ -21,7 +21,11 @@ pub(crate) async fn drive_hub(
             yup_oauth2::InstalledFlowReturnMethod::HTTPRedirect
         },
     )
-    .persist_tokens_to_disk(token_cache.unwrap_or_else(|| "tokencache.json".into()));
+    .persist_tokens_to_disk(
+        token_cache
+            .to_owned()
+            .unwrap_or_else(|| "tokencache.json".into()),
+    );
     if let Some(delegate) = flow_delegate {
         builder = builder.flow_delegate(delegate);
     }

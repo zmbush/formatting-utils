@@ -7,7 +7,7 @@ use eframe::egui::{self, Widget as _};
 use google_drive3::yup_oauth2::authenticator_delegate::InstalledFlowDelegate;
 use tokio::sync::mpsc;
 
-use crate::{DownloadImages, FileInput, ImageColumn};
+use crate::cli::{input::FileInput, DownloadImages, ImageColumn, SharedArgs};
 
 struct GuiFlowDelegate(Arc<Mutex<Option<AuthState>>>);
 impl InstalledFlowDelegate for GuiFlowDelegate {
@@ -305,21 +305,23 @@ impl eframe::App for Ui {
                             tokio::spawn(async move {
                                 let hub = crate::gdrive::drive_hub(
                                     Some(Box::new(GuiFlowDelegate(auth_state))),
-                                    token_cache,
+                                    &token_cache,
                                 )
                                 .await;
 
                                 crate::downloadables::download(
-                                    DownloadImages {
+                                    &SharedArgs {
                                         creator_column: data.creator_column.unwrap(),
-                                        extra_info_column: data.extra_info_column,
-                                        image_column: data.image_columns,
-                                        prefix: None,
-                                        suffix: None,
                                         file: FileInput::Local(
                                             data.filename
                                                 .expect("Filename must be set at this point"),
                                         ),
+                                    },
+                                    &DownloadImages {
+                                        extra_info_column: data.extra_info_column,
+                                        image_column: data.image_columns,
+                                        prefix: None,
+                                        suffix: None,
                                     },
                                     &hub,
                                     move |status| {
