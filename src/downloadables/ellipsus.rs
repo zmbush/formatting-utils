@@ -1,6 +1,7 @@
-use std::{borrow::Cow, future::Future, pin::Pin};
+use std::borrow::Cow;
 
 use anyhow::Context as _;
+use async_trait::async_trait;
 use base64::prelude::*;
 use google_drive3::common::Connector;
 use reqwest::{header, Client};
@@ -13,6 +14,7 @@ use yrs::{
 use crate::{downloadables::Downloadable, Downloader};
 
 pub(crate) struct Ellipsus;
+#[async_trait]
 impl<C: Connector> Downloadable<C> for Ellipsus {
     fn matches(&self, url: &str) -> Option<String> {
         Some(
@@ -22,19 +24,17 @@ impl<C: Connector> Downloadable<C> for Ellipsus {
         )
     }
 
-    fn download<'a>(
+    async fn download<'a>(
         &'a self,
         id: String,
         downloader: &'a Downloader<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let final_filename = downloader.file_name("doc.rtf");
-            let doc = EllipsusDoc::from_id(&id)
-                .await
-                .context("Failed to get ellipsus doc")?;
-            let html = doc.contents().context("Failed to generate content")?;
-            downloader.convert_and_save(final_filename, html, "html", "rtf")
-        })
+    ) -> Result<(), anyhow::Error> {
+        let final_filename = downloader.file_name("doc.rtf");
+        let doc = EllipsusDoc::from_id(&id)
+            .await
+            .context("Failed to get ellipsus doc")?;
+        let html = doc.contents().context("Failed to generate content")?;
+        downloader.convert_and_save(final_filename, html, "html", "rtf")
     }
 }
 

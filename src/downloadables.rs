@@ -1,17 +1,20 @@
-use super::Downloader;
-use crate::{
-    cli::{DownloadImages, SharedArgs},
-    DownloaderContext,
-};
+use std::{collections::HashMap, path::PathBuf};
+
+use async_trait::async_trait;
 use google_drive3::{
     common::Connector, hyper_rustls::HttpsConnector,
     hyper_util::client::legacy::connect::HttpConnector,
 };
 use reqwest::{header, Client};
-use std::{collections::HashMap, future::Future, path::PathBuf, pin::Pin};
 
 mod ellipsus;
 pub(crate) mod gdrive;
+
+use super::Downloader;
+use crate::{
+    cli::{DownloadImages, SharedArgs},
+    DownloaderContext,
+};
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DownloadStatus {
@@ -121,14 +124,15 @@ pub(crate) async fn download(
     Ok(failures)
 }
 
+#[async_trait::async_trait]
 pub(crate) trait Downloadable<C: Connector>: Send + Sync {
     fn matches(&self, url: &str) -> Option<String>;
 
-    fn download<'a>(
+    async fn download<'a>(
         &'a self,
         id: String,
         downloader: &'a Downloader<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>> + Send + 'a>>;
+    ) -> Result<(), anyhow::Error>;
 }
 
 pub(crate) struct Downloadables<'a, C: Connector>(Vec<Box<dyn Downloadable<C> + 'a>>);
@@ -158,6 +162,7 @@ impl<'a, C: Connector> Downloadables<'a, C> {
 
 pub(crate) struct Dropbox;
 
+#[async_trait]
 impl<C: Connector> Downloadable<C> for Dropbox {
     fn matches(&self, url: &str) -> Option<String> {
         Some(
@@ -167,30 +172,28 @@ impl<C: Connector> Downloadable<C> for Dropbox {
         )
     }
 
-    fn download<'a>(
-        &self,
+    async fn download<'a>(
+        &'a self,
         prefix: String,
         downloader: &'a Downloader<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let dl_url = format!("https://dl.dropbox.com/{prefix}&dl=1");
-            let response = reqwest::get(dl_url).await?;
-            let filename = lazy_regex::regex_captures!(
-                r#"filename="?([^"]*)"?"#,
-                response
-                    .headers()
-                    .get(reqwest::header::CONTENT_DISPOSITION)
-                    .and_then(|disposition| disposition.to_str().ok())
-                    .unwrap_or("attachment; filename=\"unknown.png\"")
-            )
-            .unwrap_or(("", "unknown.png"))
-            .1
-            .to_string();
+    ) -> Result<(), anyhow::Error> {
+        let dl_url = format!("https://dl.dropbox.com/{prefix}&dl=1");
+        let response = reqwest::get(dl_url).await?;
+        let filename = lazy_regex::regex_captures!(
+            r#"filename="?([^"]*)"?"#,
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_DISPOSITION)
+                .and_then(|disposition| disposition.to_str().ok())
+                .unwrap_or("attachment; filename=\"unknown.png\"")
+        )
+        .unwrap_or(("", "unknown.png"))
+        .1
+        .to_string();
 
-            let final_filename = downloader.file_name(filename);
+        let final_filename = downloader.file_name(filename);
 
-            downloader.save(final_filename, response.bytes().await?)
-        })
+        downloader.save(final_filename, response.bytes().await?)
     }
 }
 
@@ -211,6 +214,7 @@ impl Imgur {
     }
 }
 
+#[async_trait]
 impl<C: Connector> Downloadable<C> for Imgur {
     fn matches(&self, url: &str) -> Option<String> {
         Some(
@@ -220,23 +224,22 @@ impl<C: Connector> Downloadable<C> for Imgur {
         )
     }
 
-    fn download<'a>(
+    async fn download<'a>(
         &'a self,
         id: String,
         downloader: &'a Downloader<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            for ext in &["png", "jpg", "jpeg", "gif", "tif", "tiff"] {
-                if self.try_ext(&id, downloader, ext).await.is_ok() {
-                    return Ok(());
-                }
+    ) -> Result<(), anyhow::Error> {
+        for ext in &["png", "jpg", "jpeg", "gif", "tif", "tiff"] {
+            if self.try_ext(&id, downloader, ext).await.is_ok() {
+                return Ok(());
             }
-            Err(anyhow::anyhow!("No imgur url found"))
-        })
+        }
+        Err(anyhow::anyhow!("No imgur url found"))
     }
 }
 
 pub(crate) struct Catbox;
+#[async_trait]
 impl<C: Connector> Downloadable<C> for Catbox {
     fn matches(&self, url: &str) -> Option<String> {
         if url.contains("catbox.moe") {
@@ -246,44 +249,43 @@ impl<C: Connector> Downloadable<C> for Catbox {
         }
     }
 
-    fn download<'a>(
-        &self,
+    async fn download<'a>(
+        &'a self,
         url: String,
         downloader: &'a Downloader<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let final_filename = downloader.file_name(&url);
+    ) -> Result<(), anyhow::Error> {
+        let final_filename = downloader.file_name(&url);
 
-            // Try to convince catbox we're a real web browser.
-            let mut headers = header::HeaderMap::new();
-            headers.insert(
-                header::USER_AGENT,
-                header::HeaderValue::from_static(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+        // Try to convince catbox we're a real web browser.
+        let mut headers = header::HeaderMap::new();
+        headers.insert(
+            header::USER_AGENT,
+            header::HeaderValue::from_static(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                      (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                ),
-            );
-            headers.insert(
-                header::ACCEPT,
-                header::HeaderValue::from_static(
-                    "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-                ),
-            );
+            ),
+        );
+        headers.insert(
+            header::ACCEPT,
+            header::HeaderValue::from_static(
+                "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+            ),
+        );
 
-            let client = Client::builder()
-                .http1_only()
-                .default_headers(headers)
-                .build()?;
+        let client = Client::builder()
+            .http1_only()
+            .default_headers(headers)
+            .build()?;
 
-            downloader.save(
-                final_filename,
-                client.get(&url).send().await?.bytes().await?,
-            )
-        })
+        downloader.save(
+            final_filename,
+            client.get(&url).send().await?.bytes().await?,
+        )
     }
 }
 
 pub(crate) struct GenericFile;
+#[async_trait]
 impl<C: Connector> Downloadable<C> for GenericFile {
     fn matches(&self, url: &str) -> Option<String> {
         if url.ends_with(".jpg")
@@ -298,14 +300,12 @@ impl<C: Connector> Downloadable<C> for GenericFile {
         }
     }
 
-    fn download<'a>(
-        &self,
+    async fn download<'a>(
+        &'a self,
         url: String,
         downloader: &'a Downloader<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let final_filename = downloader.file_name(&url);
-            downloader.save(final_filename, reqwest::get(&url).await?.bytes().await?)
-        })
+    ) -> Result<(), anyhow::Error> {
+        let final_filename = downloader.file_name(&url);
+        downloader.save(final_filename, reqwest::get(&url).await?.bytes().await?)
     }
 }
