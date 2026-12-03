@@ -15,9 +15,9 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Context as _;
 use clap::Parser;
 use eframe::egui;
+use eyre::Context as _;
 use indicatif::{ProgressBar, ProgressStyle};
 use lazy_regex::lazy_regex;
 
@@ -47,7 +47,7 @@ impl Downloader<'_> {
         data: D,
         from: &str,
         to: &str,
-    ) -> Result<(), anyhow::Error>
+    ) -> Result<(), eyre::Report>
     where
         F: AsRef<std::ffi::OsStr>,
         D: AsRef<[u8]>,
@@ -72,7 +72,7 @@ impl Downloader<'_> {
         self.save(file_name, data)
     }
 
-    fn save<F, D>(&self, file_name: F, data: D) -> Result<(), anyhow::Error>
+    fn save<F, D>(&self, file_name: F, data: D) -> Result<(), eyre::Report>
     where
         F: AsRef<std::ffi::OsStr>,
         D: AsRef<[u8]>,
@@ -125,7 +125,7 @@ async fn do_download(
     token_cache: Arc<Option<PathBuf>>,
     shared_args: Arc<SharedArgs>,
     download_images: cli::DownloadImages,
-) -> Result<(), anyhow::Error> {
+) -> Result<(), eyre::Report> {
     let bar = ProgressBar::new(10_000).with_style(
         ProgressStyle::with_template("[{elapsed_precise}]{msg} {wide_bar:.cyan/blue} {percent}%")
             .expect("bad ProgressStyle"),
@@ -179,7 +179,7 @@ async fn do_socials(
     token_cache: Arc<Option<PathBuf>>,
     shared_args: Arc<SharedArgs>,
     grab_socials: GrabSocials,
-) -> Result<(), anyhow::Error> {
+) -> Result<(), eyre::Report> {
     let SharedArgs {
         creator_column,
         file,
@@ -234,7 +234,7 @@ async fn do_socials(
 }
 
 #[tokio::main]
-async fn main() -> Result<(), anyhow::Error> {
+async fn main() -> Result<(), eyre::Report> {
     let cli = cli::Cli::parse();
     match cli.cmd {
         None => {
@@ -248,7 +248,7 @@ async fn main() -> Result<(), anyhow::Error> {
                 options,
                 Box::new(|_cc| Ok(Box::new(gui::Ui::from_token_cache(cli.token_cache)))),
             )
-            .map_err(|e| anyhow::anyhow!("E: {e:?}"))?)
+            .map_err(|e| eyre::eyre!("E: {e:?}"))?)
         }
         Some(Commands::DownloadImages {
             shared: shared_args,

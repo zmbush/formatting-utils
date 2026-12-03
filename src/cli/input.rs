@@ -2,8 +2,8 @@ use std::fs::File;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use anyhow::Context as _;
 use bytes::Bytes;
+use eyre::Context as _;
 use reqwest::Url;
 
 use crate::{downloadables::gdrive::DriveUrl, gdrive};
@@ -42,7 +42,7 @@ impl std::io::Read for InputReader {
 }
 
 impl FileInput {
-    pub async fn name(&self, drive_hub: &gdrive::Hub) -> Result<String, anyhow::Error> {
+    pub async fn name(&self, drive_hub: &gdrive::Hub) -> Result<String, eyre::Report> {
         match self {
             FileInput::Local(path_buf) => Ok(path_buf
                 .file_stem()
@@ -69,14 +69,14 @@ impl FileInput {
     pub(crate) async fn output_dir(
         &self,
         drive_hub: &gdrive::Hub,
-    ) -> Result<PathBuf, anyhow::Error> {
+    ) -> Result<PathBuf, eyre::Report> {
         let mut output_dir = PathBuf::new();
         output_dir.push("outputs");
         output_dir.push(self.name(drive_hub).await?);
         Ok(output_dir)
     }
 
-    pub(crate) async fn csv_reader(&self) -> Result<csv::Reader<InputReader>, anyhow::Error> {
+    pub(crate) async fn csv_reader(&self) -> Result<csv::Reader<InputReader>, eyre::Report> {
         Ok(match self {
             FileInput::Local(path_buf) => {
                 csv::ReaderBuilder::default().from_reader(InputReader::Local(File::open(path_buf)?))

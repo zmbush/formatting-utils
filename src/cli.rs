@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use anyhow::anyhow;
 use clap::{Args, Parser, Subcommand};
+use eyre::eyre;
 
 pub(crate) mod input;
 
@@ -21,14 +21,14 @@ pub(crate) struct ImageColumn {
     pub(crate) suffix: String,
 }
 
-pub(crate) fn parse_image_column(c: &str) -> Result<ImageColumn, anyhow::Error> {
+pub(crate) fn parse_image_column(c: &str) -> Result<ImageColumn, eyre::Report> {
     if let Some((column, suffix)) = c.rsplit_once(":") {
         Ok(ImageColumn {
             column: column.to_string(),
             suffix: suffix.to_string(),
         })
     } else {
-        Err(anyhow!("Invalid format for image column: {c}"))
+        Err(eyre!("Invalid format for image column: {c}"))
     }
 }
 

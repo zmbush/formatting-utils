@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
-use anyhow::Context as _;
 use async_trait::async_trait;
 use base64::prelude::*;
+use eyre::Context as _;
 use google_drive3::common::Connector;
 use reqwest::{header, Client};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ impl<C: Connector> Downloadable<C> for Ellipsus {
         &'a self,
         id: String,
         downloader: &'a Downloader<'a>,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), eyre::Report> {
         let final_filename = downloader.file_name("doc.rtf");
         let doc = EllipsusDoc::from_id(&id)
             .await
@@ -41,7 +41,7 @@ impl<C: Connector> Downloadable<C> for Ellipsus {
 struct EllipsusDoc(yrs::Doc);
 
 impl EllipsusDoc {
-    async fn from_id(id: &str) -> Result<Self, anyhow::Error> {
+    async fn from_id(id: &str) -> Result<Self, eyre::Report> {
         // Try to convince ellipsus we're a real web browser.
         let mut headers = header::HeaderMap::new();
         headers.insert(
@@ -72,7 +72,7 @@ impl EllipsusDoc {
         EllipsusDoc::from_ellipsus_html(&html)
     }
 
-    fn from_ellipsus_html(html: &str) -> Result<Self, anyhow::Error> {
+    fn from_ellipsus_html(html: &str) -> Result<Self, eyre::Report> {
         let document = scraper::Html::parse_document(html);
         let selector = scraper::Selector::parse("script#__NEXT_DATA__").expect("static selector");
 
@@ -81,10 +81,10 @@ impl EllipsusDoc {
             return Self::from_react_hydration(json);
         }
 
-        Err(anyhow::anyhow!("unable to find __NEXT_DATA__"))
+        Err(eyre::eyre!("unable to find __NEXT_DATA__"))
     }
 
-    fn from_react_hydration(value: serde_json::Value) -> Result<Self, anyhow::Error> {
+    fn from_react_hydration(value: serde_json::Value) -> Result<Self, eyre::Report> {
         for query in value["props"]["pageProps"]["dehydratedState"]["queries"]
             .as_array()
             .unwrap()
@@ -94,10 +94,10 @@ impl EllipsusDoc {
             }
         }
 
-        Err(anyhow::anyhow!("couldn't find rehydration parameters"))
+        Err(eyre::eyre!("couldn't find rehydration parameters"))
     }
 
-    fn from_base64(data: &str) -> Result<Self, anyhow::Error> {
+    fn from_base64(data: &str) -> Result<Self, eyre::Report> {
         let bytes: Vec<u8> = BASE64_STANDARD.decode(data).context("Decoding base64")?;
         let doc = yrs::Doc::new();
 
@@ -110,7 +110,7 @@ impl EllipsusDoc {
         Ok(EllipsusDoc(doc))
     }
 
-    fn contents(&self) -> Result<String, anyhow::Error> {
+    fn contents(&self) -> Result<String, eyre::Report> {
         let draft_content = self.0.get_or_insert_array("draft-content");
         let mut contents = String::new();
         contents += "<!html>\n<body>\n";
@@ -401,7 +401,7 @@ impl Node {
 fn yxml_element_to_dom<T: ReadTxn>(
     txn: &T,
     y_elem: &XmlElementRef,
-) -> Result<String, anyhow::Error> {
+) -> Result<String, eyre::Report> {
     let xml = yxml_element_to_xml(txn, y_elem)?;
     let doc: Document = quick_xml::de::from_str(&format!("<doc>{xml}</doc>"))?;
 
@@ -430,7 +430,7 @@ fn yxml_element_to_dom<T: ReadTxn>(
 fn yxml_element_to_xml<T: ReadTxn>(
     txn: &T,
     y_elem: &XmlElementRef,
-) -> Result<String, anyhow::Error> {
+) -> Result<String, eyre::Report> {
     let mut node = String::new();
     let tag = y_elem.tag().as_ref();
     node += "<";

@@ -1,5 +1,5 @@
-use anyhow::Context as _;
 use async_trait::async_trait;
+use eyre::Context as _;
 use google_drive3::{
     common::Connector,
     hyper_rustls::{self, HttpsConnector},
@@ -88,13 +88,13 @@ impl DriveUrl {
 }
 
 impl TryFrom<&str> for DriveUrl {
-    type Error = anyhow::Error;
+    type Error = eyre::Report;
 
-    fn try_from(url: &str) -> Result<Self, anyhow::Error> {
+    fn try_from(url: &str) -> Result<Self, eyre::Report> {
         let (_, _http, _dd, path) =
             lazy_regex::regex_captures!("(https?://)?(drive|docs).google.com/(.*)", url)
                 .ok_or_else(|| {
-                    anyhow::anyhow!(
+                    eyre::eyre!(
                         "not a google drive url (expects drive.google.com or docs.google.com)"
                     )
                 })?;
@@ -104,17 +104,17 @@ impl TryFrom<&str> for DriveUrl {
                 "file" => DriveUrl::File(id.to_string()),
                 "document" => DriveUrl::Doc(id.to_string()),
                 "spreadsheets" => DriveUrl::Sheet(id.to_string()),
-                _ => return Err(anyhow::anyhow!("Unknown ftype: {ftype}"))
+                _ => return Err(eyre::eyre!("Unknown ftype: {ftype}"))
             }
             r"open\\?id=(?<id>[^/]+).*" => DriveUrl::File(id.to_string()),
             r"drive/folders/(?<id>[^/?]+).*" => DriveUrl::Folder(id.to_string())
         }
-        .ok_or_else(|| anyhow::anyhow!("No drive paths found in {path}"))
+        .ok_or_else(|| eyre::eyre!("No drive paths found in {path}"))
     }
 }
 
 impl TryFrom<String> for DriveUrl {
-    type Error = anyhow::Error;
+    type Error = eyre::Report;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         value.as_str().try_into()
@@ -122,7 +122,7 @@ impl TryFrom<String> for DriveUrl {
 }
 
 impl TryFrom<&Url> for DriveUrl {
-    type Error = anyhow::Error;
+    type Error = eyre::Report;
 
     fn try_from(value: &Url) -> Result<Self, Self::Error> {
         value.to_string().try_into()
@@ -141,7 +141,7 @@ impl<C: Connector> Downloadable<C> for DriveFile<'_> {
         &'a self,
         id: String,
         downloader: &'a Downloader<'a>,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), eyre::Report> {
         let (_, file_info) = self
             .0
             .files()
@@ -197,7 +197,7 @@ impl<C: Connector> Downloadable<C> for DriveDirectory<'_> {
         &'a self,
         id: String,
         downloader: &'a Downloader<'a>,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), eyre::Report> {
         let q = format!("'{id}' in parents");
         let (_, files) = self
             .hub
@@ -276,7 +276,7 @@ impl<C: Connector> Downloadable<C> for DriveDocument<'_> {
         &'a self,
         id: String,
         downloader: &'a Downloader<'a>,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), eyre::Report> {
         let response = self
             .0
             .files()

@@ -34,7 +34,7 @@ pub(crate) async fn download(
     download_images: &DownloadImages,
     drive_hub: &gdrive::Hub,
     mut status: impl FnMut(&DownloadStatus),
-) -> Result<Vec<FetchFailure>, anyhow::Error> {
+) -> Result<Vec<FetchFailure>, eyre::Report> {
     let SharedArgs {
         creator_column,
         file,
@@ -132,7 +132,7 @@ pub(crate) trait Downloadable<C: Connector>: Send + Sync {
         &'a self,
         id: String,
         downloader: &'a Downloader<'a>,
-    ) -> Result<(), anyhow::Error>;
+    ) -> Result<(), eyre::Report>;
 }
 
 pub(crate) struct Downloadables<'a, C: Connector>(Vec<Box<dyn Downloadable<C> + 'a>>);
@@ -176,7 +176,7 @@ impl<C: Connector> Downloadable<C> for Dropbox {
         &'a self,
         prefix: String,
         downloader: &'a Downloader<'a>,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), eyre::Report> {
         let dl_url = format!("https://dl.dropbox.com/{prefix}&dl=1");
         let response = reqwest::get(dl_url).await?;
         let filename = lazy_regex::regex_captures!(
@@ -205,7 +205,7 @@ impl Imgur {
         id: &str,
         downloader: &'a Downloader<'a>,
         ext: &str,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), eyre::Report> {
         let dl_url = format!("https://i.imgur.com/{id}.{ext}");
         let response = reqwest::get(dl_url).await?;
         let filename = format!("{id}.{ext}");
@@ -228,13 +228,13 @@ impl<C: Connector> Downloadable<C> for Imgur {
         &'a self,
         id: String,
         downloader: &'a Downloader<'a>,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), eyre::Report> {
         for ext in &["png", "jpg", "jpeg", "gif", "tif", "tiff"] {
             if self.try_ext(&id, downloader, ext).await.is_ok() {
                 return Ok(());
             }
         }
-        Err(anyhow::anyhow!("No imgur url found"))
+        Err(eyre::eyre!("No imgur url found"))
     }
 }
 
@@ -253,7 +253,7 @@ impl<C: Connector> Downloadable<C> for Catbox {
         &'a self,
         url: String,
         downloader: &'a Downloader<'a>,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), eyre::Report> {
         let final_filename = downloader.file_name(&url);
 
         // Try to convince catbox we're a real web browser.
@@ -304,7 +304,7 @@ impl<C: Connector> Downloadable<C> for GenericFile {
         &'a self,
         url: String,
         downloader: &'a Downloader<'a>,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), eyre::Report> {
         let final_filename = downloader.file_name(&url);
         downloader.save(final_filename, reqwest::get(&url).await?.bytes().await?)
     }
