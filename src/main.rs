@@ -2,7 +2,6 @@
 
 mod cli;
 mod downloadables;
-mod gdrive;
 mod gui;
 mod rtf;
 
@@ -22,7 +21,10 @@ use eframe::egui;
 use indicatif::{ProgressBar, ProgressStyle};
 use lazy_regex::lazy_regex;
 
-use crate::cli::{Commands, GrabSocials, SharedArgs};
+use crate::{
+    cli::{Commands, GrabSocials, SharedArgs},
+    downloadables::gdrive,
+};
 
 #[derive(Copy, Clone)]
 struct DownloaderContext<'a> {

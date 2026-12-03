@@ -2,11 +2,11 @@ use std::fs::File;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use anyhow::{anyhow, Context as _};
+use anyhow::Context as _;
 use bytes::Bytes;
 use reqwest::Url;
 
-use crate::gdrive;
+use crate::{downloadables::gdrive::DriveUrl, gdrive};
 
 #[derive(Debug, Clone)]
 pub(crate) enum FileInput {
@@ -50,16 +50,13 @@ impl FileInput {
                 .to_string_lossy()
                 .to_string()),
             FileInput::Remote(url) => {
-                let id = url
-                    .path()
-                    .strip_prefix("/spreadsheets/d/")
-                    .expect("not a spreadsheet url")
-                    .split('/')
-                    .next()
-                    .expect("there should always be one");
+                let id = DriveUrl::try_from(url)
+                    .ok()
+                    .and_then(DriveUrl::sheet)
+                    .expect("not a spreadsheet url");
                 let (_, file_info) = drive_hub
                     .files()
-                    .get(id)
+                    .get(&id)
                     .add_scope(google_drive3::api::Scope::Readonly)
                     .doit()
                     .await
@@ -85,13 +82,10 @@ impl FileInput {
                 csv::ReaderBuilder::default().from_reader(InputReader::Local(File::open(path_buf)?))
             }
             FileInput::Remote(url) => {
-                let id = url
-                    .path()
-                    .strip_prefix("/spreadsheets/d/")
-                    .ok_or_else(|| anyhow!("Not a spreadsheets url"))?
-                    .split('/')
-                    .next()
-                    .expect("there should always be one");
+                let id = DriveUrl::try_from(url)
+                    .ok()
+                    .and_then(DriveUrl::sheet)
+                    .expect("not a spreadsheet url");
                 let url =
                     format!("https://docs.google.com/spreadsheets/d/{id}/gviz/tq?tqx=out:csv");
                 let response = reqwest::get(url).await?;

@@ -1,18 +1,17 @@
 use super::Downloader;
 use crate::{
     cli::{DownloadImages, SharedArgs},
-    gdrive, DownloaderContext,
+    DownloaderContext,
 };
-use anyhow::Context as _;
 use google_drive3::{
     common::Connector, hyper_rustls::HttpsConnector,
     hyper_util::client::legacy::connect::HttpConnector,
 };
-use http_body_util::BodyExt as _;
 use reqwest::{header, Client};
 use std::{collections::HashMap, future::Future, path::PathBuf, pin::Pin};
 
 mod ellipsus;
+pub(crate) mod gdrive;
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DownloadStatus {
@@ -57,9 +56,9 @@ pub(crate) async fn download(
     };
 
     let mut downloadables = Downloadables::<HttpsConnector<HttpConnector>>::default();
-    downloadables.register(DriveFile(drive_hub));
-    downloadables.register(DriveDirectory::new(drive_hub));
-    downloadables.register(DriveDocument(drive_hub));
+    downloadables.register(gdrive::DriveFile(drive_hub));
+    downloadables.register(gdrive::DriveDirectory::new(drive_hub));
+    downloadables.register(gdrive::DriveDocument(drive_hub));
     downloadables.register(Dropbox);
     downloadables.register(Imgur);
     downloadables.register(Catbox);
@@ -154,194 +153,6 @@ impl<'a, C: Connector> Downloadables<'a, C> {
             }
         }
         false
-    }
-}
-
-pub(crate) struct DriveFile<'h>(&'h gdrive::Hub);
-
-impl<C: Connector> Downloadable<C> for DriveFile<'_> {
-    fn matches(&self, url: &str) -> Option<String> {
-        Some(
-            lazy_regex::regex_captures!("https://drive.google.com/file/d/([^/]+).*", url)
-                .or_else(|| {
-                    lazy_regex::regex_captures!("https://drive.google.com/open\\?id=([^/]+).*", url)
-                })?
-                .1
-                .to_string(),
-        )
-    }
-
-    fn download<'a>(
-        &'a self,
-        id: String,
-        downloader: &'a Downloader<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let (_, file_info) = self
-                .0
-                .files()
-                .get(&id)
-                .add_scope(google_drive3::api::Scope::Readonly)
-                .doit()
-                .await
-                .context("While fetching file info")?;
-
-            let (file_contents, _) = self
-                .0
-                .files()
-                .get(&id)
-                .add_scope(google_drive3::api::Scope::Readonly)
-                .acknowledge_abuse(true)
-                .param("alt", "media")
-                .doit()
-                .await
-                .context("While fetching file")?;
-
-            let final_filename =
-                downloader.file_name(file_info.name.unwrap_or_else(|| "unknown.png".into()));
-
-            downloader.save(
-                final_filename,
-                file_contents
-                    .into_body()
-                    .collect()
-                    .await
-                    .map(|value| value.to_bytes())?,
-            )
-        })
-    }
-}
-
-pub(crate) struct DriveDirectory<'h> {
-    hub: &'h gdrive::Hub,
-    nested: bool,
-}
-
-impl DriveDirectory<'_> {
-    fn new(hub: &'_ gdrive::Hub) -> DriveDirectory<'_> {
-        DriveDirectory { hub, nested: false }
-    }
-}
-
-impl<C: Connector> Downloadable<C> for DriveDirectory<'_> {
-    fn matches(&self, url: &str) -> Option<String> {
-        Some(
-            lazy_regex::regex_captures!("https://drive.google.com/drive/folders/([^/?]+).*", url)?
-                .1
-                .to_string(),
-        )
-    }
-
-    fn download<'a>(
-        &'a self,
-        id: String,
-        downloader: &'a Downloader<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let q = format!("'{id}' in parents");
-            let (_, files) = self
-                .hub
-                .files()
-                .list()
-                .add_scope(google_drive3::api::Scope::Readonly)
-                .q(&q)
-                .doit()
-                .await?;
-            let dir = downloader.dir.join(downloader.base_name());
-
-            let root = downloader.subdir(downloader.base_name());
-            let downloader = if !self.nested {
-                std::fs::create_dir_all(&dir).with_context(|| {
-                    format!("While creating directory for {}", downloader.contrib)
-                })?;
-                &root
-            } else {
-                downloader
-            };
-
-            if let Some(files) = files.files {
-                for file in files {
-                    let id = file.id.unwrap_or_default();
-                    let filename = file.name.unwrap_or_else(|| "unknown.png".into());
-
-                    match file.mime_type.as_deref() {
-                        Some("application/vnd.google-apps.folder") => {
-                            let downloader = downloader.subdir(filename);
-                            <DriveDirectory as Downloadable<C>>::download(
-                                &DriveDirectory {
-                                    hub: self.hub,
-                                    nested: true,
-                                },
-                                id.clone(),
-                                &downloader,
-                            )
-                            .await?
-                        }
-                        _ => {
-                            let (response, _) = self
-                                .hub
-                                .files()
-                                .get(&id)
-                                .add_scope(google_drive3::api::Scope::Readonly)
-                                .acknowledge_abuse(true)
-                                .param("alt", "media")
-                                .doit()
-                                .await?;
-
-                            let bytes = response
-                                .into_body()
-                                .collect()
-                                .await
-                                .map(|value| value.to_bytes())
-                                .expect("");
-
-                            downloader.save(filename, bytes)?;
-                        }
-                    }
-                }
-            }
-
-            Ok(())
-        })
-    }
-}
-
-pub(crate) struct DriveDocument<'h>(&'h gdrive::Hub);
-
-impl<C: Connector> Downloadable<C> for DriveDocument<'_> {
-    fn matches(&self, url: &str) -> Option<String> {
-        Some(
-            lazy_regex::regex_captures!("https://docs.google.com/document/d/([^/?]+).*", url)?
-                .1
-                .to_string(),
-        )
-    }
-
-    fn download<'a>(
-        &'a self,
-        id: String,
-        downloader: &'a Downloader<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), anyhow::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let response = self
-                .0
-                .files()
-                .export(&id, "application/rtf")
-                .add_scope(google_drive3::api::Scope::Readonly)
-                .doit()
-                .await?;
-
-            let final_filename = downloader.file_name("file.rtf");
-
-            downloader.save(
-                final_filename,
-                response
-                    .into_body()
-                    .collect()
-                    .await
-                    .map(|value| value.to_bytes())?,
-            )
-        })
     }
 }
 
